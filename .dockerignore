@@ -1,0 +1,14 @@
+node_modules
+.env
+.wwebjs_auth
+.wwebjs_cache
+logs
+*.png
+*.html
+diag_*.js
+inspect*.js
+fetch_html.js
+parse_html.js
+verify_bouquets.js
+test_trial.js
+login_bundle.js
