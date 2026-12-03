@@ -3,6 +3,7 @@ const express = require('express');
 const cors = require('cors');
 const TrialRunner = require('./src/trials/trialRunner');
 const metaClient = require('./src/whatsapp/metaClient');
+const { classifyMessage, buildReply } = require('./src/whatsapp/messageRouter');
 const logger = require('./src/utils/logger');
 
 const app = express();
@@ -10,6 +11,12 @@ app.use(express.json());
 app.use(cors());
 
 const VERIFY_TOKEN = process.env.META_WEBHOOK_VERIFY_TOKEN || 'iptv_secret_webhook_verify_token_2026';
+
+// Prevent duplicate webhook deliveries or simultaneous double-clicks from burning extra trials
+const processedMessageIds = new Set();
+const inFlightCustomers = new Set();
+const recentTrialTimestamps = new Map();
+const TRIAL_COOLDOWN_MS = 60 * 1000; // 60-second double-send guard
 
 // ── Health Check ─────────────────────────────────────────────────────────────
 app.get('/', (req, res) => {
@@ -61,51 +68,68 @@ app.post('/webhook', async (req, res) => {
         const messageType = message.type;
         const textBody = message.text?.body?.trim() || '';
 
+        // Deduplicate Meta webhook retries
+        if (messageId) {
+          if (processedMessageIds.has(messageId)) {
+            logger.info(`⏭️ Ignoring duplicate messageId: ${messageId}`);
+            continue;
+          }
+          processedMessageIds.add(messageId);
+          if (processedMessageIds.size > 1000) {
+            const oldest = processedMessageIds.values().next().value;
+            processedMessageIds.delete(oldest);
+          }
+        }
+
         logger.info(`📩 Incoming WhatsApp from ${from}: "${textBody}" (type: ${messageType})`);
 
         // Mark message as read
         await metaClient.markAsRead(messageId).catch(() => {});
 
-        // Handle customer text or audio message
-        const lowerText = textBody.toLowerCase();
-        const isTrialRequest =
-          lowerText.includes('trial') ||
-          lowerText.includes('test') ||
-          lowerText.includes('demo') ||
-          lowerText.includes('iptv') ||
-          lowerText.includes('link') ||
-          lowerText.includes('m3u') ||
-          lowerText.includes('free') ||
-          lowerText.includes('hello') ||
-          lowerText.includes('hi') ||
-          lowerText.includes('salut') ||
-          lowerText.includes('bonjour') ||
-          messageType === 'audio' ||
-          messageType === 'voice';
+        const { action, lang } = classifyMessage(textBody, messageType);
+        logger.info(`🧭 Classified message from ${from} -> action=${action}, lang=${lang}`);
 
-        if (isTrialRequest) {
-          // Send instant acknowledgment
-          await metaClient.sendTextMessage(
-            from,
-            '🎉 Hello! We received your request for a free 24-hour IPTV trial.\n\n⏳ Please wait about 30 seconds while our automated system generates your live credentials...'
-          ).catch(err => logger.error(`Ack error: ${err.message}`));
+        if (action === 'create_trial') {
+          const lastTrialAt = recentTrialTimestamps.get(from) || 0;
+          if (inFlightCustomers.has(from) || Date.now() - lastTrialAt < TRIAL_COOLDOWN_MS) {
+            logger.info(`⏳ Skipping duplicate/cooldown trial request for ${from}`);
+            await metaClient.sendTextMessage(
+              from,
+              lang === 'fr'
+                ? '⏳ Votre essai est déjà en cours de création (ou vient d\'être envoyé). Veuillez patienter un instant !'
+                : '⏳ Your trial is already being generated (or was just sent). Please give it a moment!'
+            ).catch(() => {});
+            continue;
+          }
 
-          // Create trial in background
-          const result = await TrialRunner.run({
-            duration: '24h',
-            notes: `WhatsApp Customer +${from}`
-          });
+          inFlightCustomers.add(from);
+          try {
+            await metaClient.sendTextMessage(
+              from,
+              lang === 'fr'
+                ? '🎉 Demande d\'essai gratuit 24h reçue !\n\n⏳ Veuillez patienter environ 30 secondes pendant la génération de vos identifiants...'
+                : '🎉 We received your request for a free 24-hour IPTV trial!\n\n⏳ Please wait about 30 seconds while our automated system generates your live credentials...'
+            ).catch(err => logger.error(`Ack error: ${err.message}`));
 
-          // Send generated trial back to customer
-          await metaClient.sendTextMessage(from, result.formattedMessage)
-            .catch(err => logger.error(`Send trial error: ${err.message}`));
+            const result = await TrialRunner.run({
+              duration: '24h',
+              notes: `WhatsApp Customer +${from}`
+            });
 
+            if (result.success) {
+              recentTrialTimestamps.set(from, Date.now());
+            }
+
+            await metaClient.sendTextMessage(from, result.formattedMessage)
+              .catch(err => logger.error(`Send trial error: ${err.message}`));
+          } finally {
+            inFlightCustomers.delete(from);
+          }
         } else {
-          // General help menu
-          await metaClient.sendTextMessage(
-            from,
-            '👋 Welcome to our IPTV Service!\n\nTo get an instant free 24-hour trial with 200+ live channels, movies, and series, simply reply with the word:\n\n👉 *trial*'
-          ).catch(err => logger.error(`Help message error: ${err.message}`));
+          // Greeting or customer enquiry -> helpful feedback WITHOUT creating a trial
+          const replyText = buildReply(action, lang);
+          await metaClient.sendTextMessage(from, replyText)
+            .catch(err => logger.error(`Reply error: ${err.message}`));
         }
       }
     }
