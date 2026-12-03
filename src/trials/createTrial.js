@@ -81,29 +81,36 @@ class TrialService {
       logger.info('Submitting trial creation...');
       await this.page.click('button:has-text("Confirm")');
 
-      // ── Step 7: Wait for redirect to manage-lines ─────────────────────
-      // Portal redirects to /manage-lines after successful creation
-      logger.info('Waiting for redirect to Manage Lines...');
-      try {
-        await this.page.waitForURL('**/manage-lines**', { timeout: 15000 });
-      } catch {
-        // Might already be there, or URL might not match exactly
-        const url = this.page.url();
-        if (!url.includes('manage-lines') && !url.includes('dashboard')) {
-          throw new Error(`Unexpected URL after confirmation: ${url}`);
-        }
+      // ── Step 7: Wait for "Line created" modal OR redirect to manage-lines ─
+      logger.info('Waiting for confirmation modal or Manage Lines redirect...');
+      await Promise.race([
+        this.page.waitForSelector('text="Line created"', { timeout: 20000 }),
+        this.page.waitForURL('**/manage-lines**', { timeout: 20000 }),
+      ]).catch(() => {});
+
+      const modalVisible = await this.page.locator('text="Line created"').isVisible().catch(() => false);
+
+      let credentials = null;
+      if (modalVisible) {
+        logger.info('Confirmation modal detected. Extracting credentials from modal...');
+        credentials = await this._extractFromModal(generatedUsername);
       }
-      logger.info(`Redirected to: ${this.page.url()}`);
 
-      // Give the table a moment to fully render
-      await this.page.waitForTimeout(1500);
+      if (!credentials || !credentials.username || !credentials.password) {
+        logger.info('Modal incomplete or not present; falling back to Manage Lines table...');
+        const goToLinesBtn = this.page.locator('button:has-text("Go to lines")');
+        if (await goToLinesBtn.isVisible().catch(() => false)) {
+          await goToLinesBtn.click();
+          await this.page.waitForURL('**/manage-lines**', { timeout: 15000 }).catch(() => {});
+        } else if (!this.page.url().includes('manage-lines')) {
+          await this.page.goto(MANAGE_LINES_URL, { waitUntil: 'networkidle', timeout: 30000 });
+        }
+        await this.page.waitForTimeout(1500);
+        credentials = await this._extractFromTable(generatedUsername);
+      }
 
-      // ── Step 8: Search for the new username, then read its row ────────
-      logger.info('Extracting credentials from table...');
-      const credentials = await this._extractFromTable(generatedUsername);
-
-      if (!credentials || !credentials.username) {
-        throw new Error('Redirect succeeded but credentials could not be read from the table.');
+      if (!credentials || !credentials.username || !credentials.password) {
+        throw new Error('Trial submitted but credentials could not be extracted.');
       }
 
       logger.info(`✅ Trial created: username=${credentials.username}`);
@@ -116,6 +123,78 @@ class TrialService {
         .catch(() => { });
       return { success: false, error: error.message };
     }
+  }
+
+  /**
+   * Extract credentials directly from the "Line created" confirmation modal.
+   * Modal displays labeled text/input blocks: Host, Username, Password, M3U playlist, VPN playlist.
+   */
+  async _extractFromModal(generatedUsername) {
+    await this.page.waitForTimeout(500);
+
+    const extracted = await this.page.evaluate((fallbackUser) => {
+      // Locate the "Line created" modal container even if role="dialog" is absent
+      let container = document.querySelector('[role="dialog"]');
+      if (!container) {
+        const heading = Array.from(document.querySelectorAll('*')).find(
+          el => el.children.length === 0 && el.textContent.trim() === 'Line created'
+        );
+        let cur = heading?.parentElement;
+        while (cur && cur !== document.body) {
+          if ((cur.innerText || '').includes('Password') && (cur.innerText || '').includes('Username')) {
+            container = cur;
+            break;
+          }
+          cur = cur.parentElement;
+        }
+      }
+      if (!container) container = document.body;
+
+      // Check inputs first if any
+      const inputValues = Array.from(container.querySelectorAll('input'))
+        .map(i => (i.value || '').trim())
+        .filter(Boolean);
+
+      // Parse visible lines inside modal: "Label" followed by "Value"
+      const lines = (container.innerText || '')
+        .split(/\r?\n/)
+        .map(s => s.trim())
+        .filter(Boolean);
+
+      const valueAfterLabel = (label) => {
+        const idx = lines.findIndex(l => l.toLowerCase() === label.toLowerCase());
+        if (idx !== -1 && idx + 1 < lines.length) {
+          return lines[idx + 1];
+        }
+        return '';
+      };
+
+      const host = valueAfterLabel('Host') || inputValues.find(v => /^https?:\/\/[^/]+$/i.test(v)) || '';
+      const username = valueAfterLabel('Username') || fallbackUser || '';
+      const password = valueAfterLabel('Password') || '';
+      const rawM3U = valueAfterLabel('M3U playlist') || '';
+      const fullM3U =
+        (!rawM3U.includes('...') && rawM3U.includes('get.php')) ? rawM3U :
+        (inputValues.find(v => v.includes('get.php') && !v.includes('...')) || '');
+
+      return { host, username, password, fullM3U, lineCount: lines.length, inputCount: inputValues.length };
+    }, generatedUsername);
+
+    logger.info(
+      `Modal extracted (lines=${extracted.lineCount}, inputs=${extracted.inputCount}): ` +
+      `username=${extracted.username}, hasPassword=${!!extracted.password}, hasFullM3U=${!!extracted.fullM3U}`
+    );
+
+    const now = new Date();
+    const expires = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+    return {
+      username: extracted.username,
+      password: extracted.password,
+      m3uLink: extracted.fullM3U || this._buildM3ULink(extracted.username, extracted.password),
+      createdDate: now.toISOString().slice(0, 10),
+      expiresDate: expires.toISOString().slice(0, 10),
+      extractedAt: now.toISOString(),
+    };
   }
 
   /**
