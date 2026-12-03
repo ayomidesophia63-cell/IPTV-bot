@@ -16,6 +16,7 @@ const VERIFY_TOKEN = process.env.META_WEBHOOK_VERIFY_TOKEN || 'iptv_secret_webho
 const processedMessageIds = new Set();
 const inFlightCustomers = new Set();
 const recentTrialTimestamps = new Map();
+const customerLanguages = new Map(); // French-first per-customer language memory
 const TRIAL_COOLDOWN_MS = 60 * 1000; // 60-second double-send guard
 
 // ── Health Check ─────────────────────────────────────────────────────────────
@@ -86,7 +87,9 @@ app.post('/webhook', async (req, res) => {
         // Mark message as read
         await metaClient.markAsRead(messageId).catch(() => {});
 
-        const { action, lang } = classifyMessage(textBody, messageType);
+        const previousLang = customerLanguages.get(from) || 'fr';
+        const { action, lang } = classifyMessage(textBody, messageType, previousLang);
+        customerLanguages.set(from, lang);
         logger.info(`🧭 Classified message from ${from} -> action=${action}, lang=${lang}`);
 
         if (action === 'create_trial') {
@@ -113,7 +116,8 @@ app.post('/webhook', async (req, res) => {
 
             const result = await TrialRunner.run({
               duration: '24h',
-              notes: `WhatsApp Customer +${from}`
+              notes: `WhatsApp Customer +${from}`,
+              lang
             });
 
             if (result.success) {
