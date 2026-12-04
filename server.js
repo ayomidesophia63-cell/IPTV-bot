@@ -19,6 +19,7 @@ const processedMessageIds = new Set();
 const inFlightCustomers = new Set();
 const recentTrialTimestamps = new Map();
 const customerLanguages = new Map();
+const awaitingPanelChoice = new Set();
 const TRIAL_COOLDOWN_MS = 60 * 1000;
 
 function requireAdmin(req, res, next) {
@@ -130,11 +131,18 @@ app.post('/webhook', async (req, res) => {
 
         const customerKey = `${tenant?.slug || 'default'}:${from}`;
         const previousLang = customerLanguages.get(customerKey) || tenant?.default_lang || 'fr';
-        const { action, lang } = classifyMessage(textBody, messageType, previousLang);
+        const isAwaitingPanel = awaitingPanelChoice.has(customerKey);
+        const { action, lang, tenantSlug } = classifyMessage(textBody, messageType, previousLang, isAwaitingPanel);
         customerLanguages.set(customerKey, lang);
-        logger.info(`🧭 Classified message from ${from} -> action=${action}, lang=${lang}`);
+        logger.info(`🧭 Classified message from ${from} -> action=${action}, lang=${lang}, tenantSlug=${tenantSlug || 'none'}`);
 
-        if (action === 'create_trial') {
+        if (action === 'ask_panel') {
+          awaitingPanelChoice.add(customerKey);
+          await metaClient.sendTextMessage(from, buildReply('ask_panel', lang), metaCreds)
+            .catch(err => logger.error(`Ask panel error: ${err.message}`));
+        } else if (action === 'create_trial') {
+          awaitingPanelChoice.delete(customerKey);
+          const targetTenant = (tenantSlug ? await db.getTenantBySlug(tenantSlug) : null) || tenant;
           const lastTrialAt = recentTrialTimestamps.get(customerKey) || 0;
           if (inFlightCustomers.has(customerKey) || Date.now() - lastTrialAt < TRIAL_COOLDOWN_MS) {
             logger.info(`⏳ Skipping duplicate/cooldown trial request for ${customerKey}`);
@@ -153,23 +161,23 @@ app.post('/webhook', async (req, res) => {
             await metaClient.sendTextMessage(
               from,
               lang === 'fr'
-                ? '🎉 Demande d\'essai gratuit 24h reçue !\n\n⏳ Veuillez patienter environ 30 secondes pendant la génération de vos identifiants...'
-                : '🎉 We received your request for a free 24-hour IPTV trial!\n\n⏳ Please wait about 30 seconds while our automated system generates your live credentials...',
+                ? `🎉 Demande d'essai gratuit sur *${targetTenant?.name || 'Redfoxx'}* reçue !\n\n⏳ Veuillez patienter environ 30 secondes pendant la génération de vos identifiants...`
+                : `🎉 We received your free trial request for *${targetTenant?.name || 'Redfoxx'}*!\n\n⏳ Please wait about 30 seconds while our automated system generates your live credentials...`,
               metaCreds
             ).catch(err => logger.error(`Ack error: ${err.message}`));
 
             const result = await TrialRunner.run({
-              tenant,
+              tenant: targetTenant,
               duration: '24h',
               notes: `WhatsApp +${from}`,
               lang,
             });
 
             await db.logTrial({
-              tenant_id: tenant?.id || null,
+              tenant_id: targetTenant?.id || null,
               customer_phone: from,
               channel: 'whatsapp',
-              panel_type: tenant?.panel_type || 'redfoxx',
+              panel_type: targetTenant?.panel_type || 'redfoxx',
               username: result.data?.username || null,
               password: result.data?.password || null,
               m3u_link: result.data?.m3uLink || null,
@@ -187,6 +195,7 @@ app.post('/webhook', async (req, res) => {
             inFlightCustomers.delete(customerKey);
           }
         } else {
+          awaitingPanelChoice.delete(customerKey);
           const replyText = buildReply(action, lang);
           await metaClient.sendTextMessage(from, replyText, metaCreds)
             .catch(err => logger.error(`Reply error: ${err.message}`));
@@ -201,8 +210,9 @@ app.post('/webhook', async (req, res) => {
 // ── Retell.AI / Custom Voice Function (POST /api/create-trial) ───────────────
 app.post('/api/create-trial', async (req, res) => {
   logger.info('📞 API request to create trial (from Retell.AI or external system)...');
-  const customerPhone = req.body.phone || req.body.customer_number || 'Unknown Call/API Customer';
-  const tenantSlug = req.body.tenant_slug || req.query.tenant;
+  const args = req.body.args || {};
+  const customerPhone = args.phone || req.body.phone || req.body.customer_number || req.query.phone || 'Unknown Call/API Customer';
+  const tenantSlug = args.tenant_slug || req.body.tenant_slug || req.query.tenant;
 
   try {
     const tenant = (tenantSlug ? await db.getTenantBySlug(tenantSlug) : null) || (await db.getDefaultTenant());
