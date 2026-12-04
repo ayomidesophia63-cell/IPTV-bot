@@ -12,14 +12,17 @@ class MetaWhatsAppClient {
    * @param {string} to - Recipient phone number in international format (e.g. "22774353586")
    * @param {string} text - Message content
    */
-  async sendTextMessage(to, text) {
+  async sendTextMessage(to, text, { phoneId, token } = {}) {
     const cleanTo = to.replace(/\D/g, '');
+    const activePhoneId = phoneId || this.phoneId;
+    const activeToken = token || this.token;
+    const url = `https://graph.facebook.com/v22.0/${activePhoneId}/messages`;
     try {
-      logger.info(`Sending WhatsApp message to ${cleanTo}...`);
-      const response = await fetch(`${this.baseUrl}/messages`, {
+      logger.info(`Sending WhatsApp message to ${cleanTo} (phoneId=${activePhoneId})...`);
+      const response = await fetch(url, {
         method: 'POST',
         headers: {
-          'Authorization': `Bearer ${this.token}`,
+          'Authorization': `Bearer ${activeToken}`,
           'Content-Type': 'application/json'
         },
         body: JSON.stringify({
@@ -51,12 +54,14 @@ class MetaWhatsAppClient {
    * Mark an incoming message as read
    * @param {string} messageId
    */
-  async markAsRead(messageId) {
+  async markAsRead(messageId, { phoneId, token } = {}) {
+    const activePhoneId = phoneId || this.phoneId;
+    const activeToken = token || this.token;
     try {
-      await fetch(`${this.baseUrl}/messages`, {
+      await fetch(`https://graph.facebook.com/v22.0/${activePhoneId}/messages`, {
         method: 'POST',
         headers: {
-          'Authorization': `Bearer ${this.token}`,
+          'Authorization': `Bearer ${activeToken}`,
           'Content-Type': 'application/json'
         },
         body: JSON.stringify({
