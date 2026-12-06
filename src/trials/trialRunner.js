@@ -5,12 +5,6 @@ const logger = require('../utils/logger');
 class TrialRunner {
   /**
    * Execute complete trial creation process for any configured tenant/panel.
-   * @param {object} [options]
-   * @param {object} [options.tenant] - Tenant config from DB (falls back to .env Redfoxx if omitted)
-   * @param {string} [options.duration='24h']
-   * @param {string} [options.notes='']
-   * @param {string} [options.lang='fr']
-   * @returns {Promise<{ success: boolean, data?: object, formattedMessage: string, error?: string }>}
    */
   static async run({ tenant = null, duration = '24h', notes = '', lang = 'fr' } = {}) {
     const activeTenant = tenant || {
@@ -28,6 +22,7 @@ class TrialRunner {
 
       return {
         ...trialResult,
+        tenant: activeTenant,
         formattedMessage,
       };
     } catch (err) {
@@ -35,11 +30,36 @@ class TrialRunner {
       return {
         success: false,
         error: err.message,
+        tenant: activeTenant,
         formattedMessage: lang === 'fr'
           ? `❌ Désolé, une erreur est survenue lors de la création de votre essai. Veuillez réessayer ou contacter le support.`
           : `❌ Sorry, we encountered an error while creating your trial. Please try again or contact support.`,
       };
     }
+  }
+
+  /**
+   * Try creating a trial across an ordered list of tenants (e.g. Python -> Redfoxx -> Amigo8k),
+   * automatically failing over to the next panel if the primary panel errors out.
+   */
+  static async runWithFallback({ tenants = [], duration = '24h', notes = '', lang = 'fr' } = {}) {
+    if (!tenants || tenants.length === 0) {
+      return await TrialRunner.run({ duration, notes, lang });
+    }
+
+    let lastResult = null;
+    for (let i = 0; i < tenants.length; i++) {
+      const candidate = tenants[i];
+      logger.info(`[Fallback ${i + 1}/${tenants.length}] Attempting trial on ${candidate.slug || candidate.panel_type}...`);
+      const res = await TrialRunner.run({ tenant: candidate, duration, notes, lang });
+      if (res.success) {
+        return res;
+      }
+      lastResult = res;
+      logger.warn(`[Fallback] ${candidate.slug || candidate.panel_type} failed (${res.error}). Trying next panel...`);
+    }
+
+    return lastResult;
   }
 }
 

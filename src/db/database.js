@@ -14,7 +14,7 @@ class Database {
   constructor() {
     this.pool = null;
     this.usePostgres = Boolean(process.env.DATABASE_URL);
-    this.localState = { tenants: [], trials: [] };
+    this.localState = { tenants: [], trials: [], settings: null };
   }
 
   async init() {
@@ -234,6 +234,69 @@ class Database {
       return rows;
     }
     return this.localState.trials.slice(-limit).reverse();
+  }
+
+  _defaultSettings() {
+    return {
+      default_panel_order: ['leyma-python', 'leyma-redfoxx', 'leyma-amigo8k'],
+      greeting_fr: '',
+      greeting_en: '',
+      ask_device_fr: '',
+      ask_device_en: '',
+    };
+  }
+
+  async getSettings() {
+    const defaults = this._defaultSettings();
+    if (this.usePostgres) {
+      const { rows } = await this.pool.query('SELECT * FROM bot_settings WHERE id = 1 LIMIT 1');
+      if (rows[0]) return { ...defaults, ...rows[0] };
+      await this.pool.query(
+        'INSERT INTO bot_settings (id, default_panel_order) VALUES (1, $1) ON CONFLICT (id) DO NOTHING',
+        [JSON.stringify(defaults.default_panel_order)]
+      );
+      return defaults;
+    }
+    return { ...defaults, ...(this.localState.settings || {}) };
+  }
+
+  async updateSettings(patch) {
+    const current = await this.getSettings();
+    const merged = {
+      default_panel_order: Array.isArray(patch.default_panel_order) && patch.default_panel_order.length > 0
+        ? patch.default_panel_order
+        : current.default_panel_order,
+      greeting_fr: patch.greeting_fr ?? current.greeting_fr,
+      greeting_en: patch.greeting_en ?? current.greeting_en,
+      ask_device_fr: patch.ask_device_fr ?? current.ask_device_fr,
+      ask_device_en: patch.ask_device_en ?? current.ask_device_en,
+    };
+
+    if (this.usePostgres) {
+      await this.pool.query(
+        `INSERT INTO bot_settings (id, default_panel_order, greeting_fr, greeting_en, ask_device_fr, ask_device_en, updated_at)
+         VALUES (1, $1, $2, $3, $4, $5, NOW())
+         ON CONFLICT (id) DO UPDATE SET
+           default_panel_order = EXCLUDED.default_panel_order,
+           greeting_fr = EXCLUDED.greeting_fr,
+           greeting_en = EXCLUDED.greeting_en,
+           ask_device_fr = EXCLUDED.ask_device_fr,
+           ask_device_en = EXCLUDED.ask_device_en,
+           updated_at = NOW()`,
+        [
+          JSON.stringify(merged.default_panel_order),
+          merged.greeting_fr,
+          merged.greeting_en,
+          merged.ask_device_fr,
+          merged.ask_device_en,
+        ]
+      );
+      return merged;
+    }
+
+    this.localState.settings = merged;
+    this._saveLocal();
+    return merged;
   }
 }
 

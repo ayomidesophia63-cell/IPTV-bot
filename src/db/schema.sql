@@ -35,3 +35,13 @@ CREATE TABLE IF NOT EXISTS trials_log (
 
 CREATE INDEX IF NOT EXISTS idx_tenants_phone_id ON tenants(whatsapp_phone_number_id);
 CREATE INDEX IF NOT EXISTS idx_trials_tenant_phone ON trials_log(tenant_id, customer_phone, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS bot_settings (
+  id INTEGER PRIMARY KEY DEFAULT 1,
+  default_panel_order JSONB NOT NULL DEFAULT '["leyma-python","leyma-redfoxx","leyma-amigo8k"]',
+  greeting_fr TEXT DEFAULT '',
+  greeting_en TEXT DEFAULT '',
+  ask_device_fr TEXT DEFAULT '',
+  ask_device_en TEXT DEFAULT '',
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
