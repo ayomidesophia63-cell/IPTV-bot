@@ -45,3 +45,16 @@ CREATE TABLE IF NOT EXISTS bot_settings (
   ask_device_en TEXT DEFAULT '',
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
+
+CREATE TABLE IF NOT EXISTS call_reports (
+  id SERIAL PRIMARY KEY,
+  call_id VARCHAR(120) UNIQUE,
+  source VARCHAR(32) NOT NULL DEFAULT 'retell',
+  caller_phone VARCHAR(64),
+  duration_seconds INTEGER DEFAULT 0,
+  recording_url TEXT DEFAULT '',
+  transcript TEXT DEFAULT '',
+  summary TEXT DEFAULT '',
+  sentiment VARCHAR(32) DEFAULT '',
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);

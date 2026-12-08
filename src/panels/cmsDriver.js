@@ -182,6 +182,56 @@ class CmsPanelDriver {
     };
   }
 
+  async searchCustomer(targetUsername) {
+    let browser = null;
+    try {
+      browser = await chromium.launch({
+        headless: true,
+        args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
+      });
+      const page = await browser.newPage();
+      await page.goto(`${this.baseUrl}/en/login`, { waitUntil: 'networkidle', timeout: 30000 });
+      await page.waitForSelector('#username', { timeout: 15000 });
+      await page.fill('#username', this.username);
+      await page.fill('#password', this.password);
+      await Promise.all([
+        page.waitForNavigation({ waitUntil: 'networkidle', timeout: 30000 }).catch(() => {}),
+        page.click('button[type="submit"]'),
+      ]);
+      await page.goto(`${this.baseUrl}/en/dashboard/manage-lines`, { waitUntil: 'networkidle', timeout: 30000 });
+      await page.waitForSelector('table tbody tr', { timeout: 15000 });
+      const searchBox = await page.$('input[placeholder="Username or ID..."]');
+      if (searchBox) {
+        await searchBox.fill(targetUsername);
+        await page.waitForTimeout(1500);
+      }
+      const cells = await page.$$eval('table tbody tr:first-child td', tds => tds.map(td => td.innerText.trim()));
+      const foundUser = (cells[0] || '').split('\n')[0].trim();
+      if (!foundUser || !foundUser.toLowerCase().includes(targetUsername.toLowerCase())) {
+        return { success: false, error: `Customer "${targetUsername}" not found on ${this.panelType}.` };
+      }
+      return {
+        success: true,
+        data: {
+          panel: this.panelType,
+          username: foundUser,
+          password: cells[1] || '',
+          createdDate: cells[2] || '',
+          expiresDate: cells[3] || '',
+          notes: cells[4] || '',
+          status: (cells[7] || '').replace(/\s+/g, ' '),
+          m3uLink: this.streamHost && cells[1]
+            ? `${this.streamHost}/get.php?username=${foundUser}&password=${cells[1]}&type=m3u_plus&output=ts`
+            : null,
+        },
+      };
+    } catch (err) {
+      return { success: false, error: err.message };
+    } finally {
+      if (browser) await browser.close().catch(() => {});
+    }
+  }
+
   async _extractFromTable(page, generatedUsername) {
     await page.waitForSelector('table tbody tr', { timeout: 10000 });
     if (generatedUsername) {

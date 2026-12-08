@@ -14,7 +14,7 @@ class Database {
   constructor() {
     this.pool = null;
     this.usePostgres = Boolean(process.env.DATABASE_URL);
-    this.localState = { tenants: [], trials: [], settings: null };
+    this.localState = { tenants: [], trials: [], settings: null, reports: [] };
   }
 
   async init() {
@@ -297,6 +297,58 @@ class Database {
     this.localState.settings = merged;
     this._saveLocal();
     return merged;
+  }
+
+  async saveCallReport(report) {
+    const clean = {
+      call_id: report.call_id || `manual-${Date.now()}`,
+      source: report.source || 'retell',
+      caller_phone: report.caller_phone || '',
+      duration_seconds: Number(report.duration_seconds) || 0,
+      recording_url: report.recording_url || '',
+      transcript: report.transcript || '',
+      summary: report.summary || '',
+      sentiment: report.sentiment || '',
+    };
+
+    if (this.usePostgres) {
+      const { rows } = await this.pool.query(
+        `INSERT INTO call_reports (call_id, source, caller_phone, duration_seconds, recording_url, transcript, summary, sentiment)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+         ON CONFLICT (call_id) DO UPDATE SET
+           duration_seconds = COALESCE(NULLIF(EXCLUDED.duration_seconds, 0), call_reports.duration_seconds),
+           recording_url = COALESCE(NULLIF(EXCLUDED.recording_url, ''), call_reports.recording_url),
+           transcript = COALESCE(NULLIF(EXCLUDED.transcript, ''), call_reports.transcript),
+           summary = COALESCE(NULLIF(EXCLUDED.summary, ''), call_reports.summary),
+           sentiment = COALESCE(NULLIF(EXCLUDED.sentiment, ''), call_reports.sentiment)
+         RETURNING *`,
+        [
+          clean.call_id, clean.source, clean.caller_phone, clean.duration_seconds,
+          clean.recording_url, clean.transcript, clean.summary, clean.sentiment,
+        ]
+      );
+      return rows[0];
+    }
+
+    if (!Array.isArray(this.localState.reports)) this.localState.reports = [];
+    const idx = this.localState.reports.findIndex(r => r.call_id === clean.call_id);
+    const record = {
+      id: idx >= 0 ? this.localState.reports[idx].id : this.localState.reports.length + 1,
+      ...clean,
+      created_at: idx >= 0 ? this.localState.reports[idx].created_at : new Date().toISOString(),
+    };
+    if (idx >= 0) this.localState.reports[idx] = record;
+    else this.localState.reports.push(record);
+    this._saveLocal();
+    return record;
+  }
+
+  async listCallReports(limit = 50) {
+    if (this.usePostgres) {
+      const { rows } = await this.pool.query('SELECT * FROM call_reports ORDER BY created_at DESC LIMIT $1', [limit]);
+      return rows;
+    }
+    return (this.localState.reports || []).slice(-limit).reverse();
   }
 }
 

@@ -39,6 +39,14 @@ class PanelFactory {
     const driver = PanelFactory.createDriver(tenant);
     return await driver.createTrial(options);
   }
+
+  static async searchCustomer(tenant, username) {
+    const driver = PanelFactory.createDriver(tenant);
+    if (typeof driver.searchCustomer !== 'function') {
+      return { success: false, error: `Search not implemented for ${tenant.panel_type}` };
+    }
+    return await driver.searchCustomer(username);
+  }
 }
 
 module.exports = PanelFactory;

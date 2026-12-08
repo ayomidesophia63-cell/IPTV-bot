@@ -146,6 +146,54 @@ class PythonPanelDriver {
       if (browser) await browser.close().catch(() => {});
     }
   }
+
+  async searchCustomer(targetUsername) {
+    let browser = null;
+    try {
+      browser = await chromium.launch({
+        headless: true,
+        args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
+      });
+      const page = await browser.newPage();
+      await page.goto(`${this.baseUrl}/`, { waitUntil: 'networkidle', timeout: 30000 });
+      await page.waitForSelector('input[name="username"]', { timeout: 15000 });
+      await page.fill('input[name="username"]', this.username);
+      await page.fill('input[name="password"]', this.password);
+      await Promise.all([
+        page.waitForLoadState('networkidle', { timeout: 25000 }).catch(() => {}),
+        page.click('button[type="submit"]'),
+      ]);
+      await page.goto(`${this.baseUrl}/lines`, { waitUntil: 'networkidle', timeout: 30000 });
+      await page.waitForSelector('#datatable-lines tbody tr td', { timeout: 20000 }).catch(() => {});
+      const searchBox = page.locator('input[placeholder="Search Users..."], #user_search').first();
+      if (await searchBox.isVisible().catch(() => false)) {
+        await searchBox.fill(targetUsername);
+        await searchBox.dispatchEvent('keyup');
+        await page.waitForTimeout(2500);
+      }
+      const cells = await page.$$eval('#datatable-lines tbody tr:first-child td', tds => tds.map(td => td.innerText.trim()));
+      const foundUser = (cells[1] || '').split('\n')[0].trim();
+      if (!foundUser || !foundUser.toLowerCase().includes(targetUsername.toLowerCase())) {
+        return { success: false, error: `Customer "${targetUsername}" not found on python.` };
+      }
+      const password = (cells[2] || '').split('\n')[0].trim();
+      return {
+        success: true,
+        data: {
+          panel: 'python',
+          username: foundUser,
+          password,
+          expiresDate: (cells[3] || '').split('\n')[0].trim(),
+          notes: cells[4] || '',
+          m3uLink: password ? `${this.streamHost}/get.php?username=${foundUser}&password=${password}&type=m3u_plus&output=ts` : null,
+        },
+      };
+    } catch (err) {
+      return { success: false, error: err.message };
+    } finally {
+      if (browser) await browser.close().catch(() => {});
+    }
+  }
 }
 
 module.exports = PythonPanelDriver;

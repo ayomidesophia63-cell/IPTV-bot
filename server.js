@@ -3,8 +3,11 @@ const express = require('express');
 const cors = require('cors');
 const db = require('./src/db/database');
 const TrialRunner = require('./src/trials/trialRunner');
+const PanelFactory = require('./src/panels/panelFactory');
 const metaClient = require('./src/whatsapp/metaClient');
 const { classifyMessage, buildReply, getDeviceTip } = require('./src/whatsapp/messageRouter');
+const { summarizeTranscript } = require('./src/reports/summarizer');
+const { renderAdminDashboardHtml } = require('./src/admin/dashboardHtml');
 const logger = require('./src/utils/logger');
 
 const app = express();
@@ -67,90 +70,67 @@ app.get('/', async (req, res) => {
   });
 });
 
-// ── Simple Admin Dashboard (for Ley to edit messages & default panel order) ──
+// ── Simple Admin Dashboard (for user/tenant management, reports & settings) ──
 app.get('/admin', (req, res) => {
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
-  res.send(`<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>IPTV Bot Settings</title>
-  <style>
-    body { font-family: system-ui, sans-serif; background: #0f172a; color: #e2e8f0; margin: 0; padding: 24px; }
-    .card { max-width: 720px; margin: 0 auto 20px; background: #1e293b; border-radius: 12px; padding: 20px; box-shadow: 0 4px 20px rgba(0,0,0,0.3); }
-    h1, h2 { margin-top: 0; color: #f8fafc; }
-    label { display: block; font-size: 13px; color: #94a3b8; margin: 12px 0 6px; }
-    input, textarea, select { width: 100%; box-sizing: border-box; background: #0f172a; color: #f8fafc; border: 1px solid #334155; border-radius: 8px; padding: 10px; font-size: 14px; }
-    textarea { min-height: 80px; resize: vertical; }
-    button { margin-top: 16px; background: #22c55e; color: #052e16; font-weight: 700; border: none; padding: 12px 20px; border-radius: 8px; cursor: pointer; font-size: 14px; }
-    button:hover { background: #16a34a; }
-    .status { margin-top: 10px; font-size: 13px; color: #4ade80; }
-    table { width: 100%; border-collapse: collapse; font-size: 13px; }
-    th, td { text-align: left; padding: 8px; border-bottom: 1px solid #334155; }
-  </style>
-</head>
-<body>
-  <div class="card">
-    <h1>🎛️ IPTV Bot Settings</h1>
-    <label>Default Panel Priority (first = default, next = automatic fallback):</label>
-    <select id="primaryPanel">
-      <option value="leyma-python,leyma-redfoxx,leyma-amigo8k">Python → Redfoxx → Amigo8k (Recommended)</option>
-      <option value="leyma-redfoxx,leyma-python,leyma-amigo8k">Redfoxx → Python → Amigo8k</option>
-      <option value="leyma-amigo8k,leyma-python,leyma-redfoxx">Amigo8k → Python → Redfoxx</option>
-    </select>
-    <label>Custom French Greeting (leave blank for built-in default):</label>
-    <textarea id="greeting_fr" placeholder="👋 Bonjour ! ..."></textarea>
-    <label>Custom English Greeting (leave blank for built-in default):</label>
-    <textarea id="greeting_en" placeholder="👋 Hello! ..."></textarea>
-    <label>Custom French "Ask TV/Device" Prompt (leave blank for built-in default):</label>
-    <textarea id="ask_device_fr" placeholder="📺 Sur quel appareil / TV ..."></textarea>
-    <label>Custom English "Ask TV/Device" Prompt (leave blank for built-in default):</label>
-    <textarea id="ask_device_en" placeholder="📺 Which TV or device ..."></textarea>
-    <button onclick="saveSettings()">Save Settings</button>
-    <div id="status" class="status"></div>
-  </div>
-  <div class="card">
-    <h2>📋 Recent Trials</h2>
-    <table><thead><tr><th>Time</th><th>Customer</th><th>Panel</th><th>Username</th><th>Status</th></tr></thead><tbody id="trialsBody"></tbody></table>
-  </div>
-  <script>
-    const key = new URLSearchParams(location.search).get('key') || '';
-    const headers = key ? { 'Content-Type': 'application/json', 'x-admin-key': key } : { 'Content-Type': 'application/json' };
-    async function load() {
-      const s = await fetch('/api/admin/settings' + (key ? '?key=' + encodeURIComponent(key) : '')).then(r => r.json());
-      if (s.settings) {
-        const orderStr = (s.settings.default_panel_order || []).join(',');
-        const sel = document.getElementById('primaryPanel');
-        if ([...sel.options].some(o => o.value === orderStr)) sel.value = orderStr;
-        document.getElementById('greeting_fr').value = s.settings.greeting_fr || '';
-        document.getElementById('greeting_en').value = s.settings.greeting_en || '';
-        document.getElementById('ask_device_fr').value = s.settings.ask_device_fr || '';
-        document.getElementById('ask_device_en').value = s.settings.ask_device_en || '';
-      }
-      const t = await fetch('/api/admin/trials' + (key ? '?key=' + encodeURIComponent(key) : '')).then(r => r.json());
-      document.getElementById('trialsBody').innerHTML = (t.trials || []).slice(0, 20).map(x =>
-        '<tr><td>' + new Date(x.created_at).toLocaleString() + '</td><td>' + (x.customer_phone || '-') + '</td><td>' + x.panel_type + '</td><td>' + (x.username || '-') + '</td><td>' + x.status + '</td></tr>'
-      ).join('');
-    }
-    async function saveSettings() {
-      const res = await fetch('/api/admin/settings', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          default_panel_order: document.getElementById('primaryPanel').value.split(','),
-          greeting_fr: document.getElementById('greeting_fr').value,
-          greeting_en: document.getElementById('greeting_en').value,
-          ask_device_fr: document.getElementById('ask_device_fr').value,
-          ask_device_en: document.getElementById('ask_device_en').value,
-        })
-      }).then(r => r.json());
-      document.getElementById('status').textContent = res.success ? '✅ Settings saved!' : ('❌ ' + res.error);
-    }
-    load();
-  </script>
-</body>
-</html>`);
+  res.send(renderAdminDashboardHtml());
+});
+
+// ── Call & Meeting Reports + Retell Call Lifecycle Webhook ───────────────────
+app.get('/api/admin/reports', requireAdmin, async (req, res) => {
+  const reports = await db.listCallReports(50);
+  res.json({ success: true, reports });
+});
+
+app.post('/api/admin/reports', requireAdmin, async (req, res) => {
+  try {
+    const transcript = req.body.transcript || '';
+    const summary = req.body.summary || (await summarizeTranscript(transcript));
+    const report = await db.saveCallReport({ ...req.body, summary });
+    res.json({ success: true, report });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/admin/search-customer', requireAdmin, async (req, res) => {
+  try {
+    const { tenant_slug, username } = req.body;
+    if (!username) return res.status(400).json({ success: false, error: 'username is required' });
+    const tenant = (tenant_slug ? await db.getTenantBySlug(tenant_slug) : null) || (await db.getDefaultTenant());
+    const result = await PanelFactory.searchCustomer(tenant, username);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/retell-webhook', async (req, res) => {
+  res.status(200).json({ received: true });
+  try {
+    const { event, call } = req.body || {};
+    if (!call || (event !== 'call_ended' && event !== 'call_analyzed')) return;
+
+    const transcript = call.transcript || '';
+    const summary = call.call_analysis?.call_summary || (transcript ? await summarizeTranscript(transcript) : '');
+    const durationSec = call.end_timestamp && call.start_timestamp
+      ? Math.max(0, Math.round((call.end_timestamp - call.start_timestamp) / 1000))
+      : 0;
+
+    await db.saveCallReport({
+      call_id: call.call_id,
+      source: 'retell',
+      caller_phone: call.from_number || call.to_number || 'Web Call',
+      duration_seconds: durationSec,
+      recording_url: call.recording_url || '',
+      transcript,
+      summary,
+      sentiment: call.call_analysis?.user_sentiment || '',
+    });
+    logger.info(`🎙️ Saved Retell call report (${event}): ${call.call_id}`);
+  } catch (err) {
+    logger.error(`Retell webhook error: ${err.message}`);
+  }
 });
 
 // ── Admin Multi-Tenant & Settings Endpoints ──────────────────────────────────
